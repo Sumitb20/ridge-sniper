@@ -1,0 +1,8 @@
+.godot/
+export/
+android/
+*.import
+.tools/
+*.keystore
+keystore.b64.txt
+
