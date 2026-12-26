@@ -1,0 +1,125 @@
+name: Cloud Build & Play Store Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+    inputs:
+      build_aab:
+        description: "Build signed Google Play AAB (requires signing secrets)"
+        required: false
+        default: "true"
+
+env:
+  GODOT_VERSION: "4.8"
+  GODOT_CHANNEL: "stable"
+
+jobs:
+  android-debug-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Godot & Export Templates
+        run: |
+          mkdir -p .tools templates_tmp ~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_CHANNEL}
+          curl -sL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_CHANNEL}/Godot_v${GODOT_VERSION}-${GODOT_CHANNEL}_linux.x86_64.zip" -o godot.zip
+          unzip -q godot.zip -d .tools
+          mv .tools/Godot_v${GODOT_VERSION}-${GODOT_CHANNEL}_linux.x86_64 .tools/godot
+          chmod +x .tools/godot
+          curl -sL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_CHANNEL}/Godot_v${GODOT_VERSION}-${GODOT_CHANNEL}_export_templates.tpz" -o templates.tpz
+          unzip -q templates.tpz -d templates_tmp
+          mv templates_tmp/templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_CHANNEL}/
+          rm -rf godot.zip templates.tpz templates_tmp
+
+      - name: Import project & Export Debug APK
+        run: |
+          mkdir -p export/android
+          .tools/godot --headless --import --quit
+          .tools/godot --headless --export-debug "Android Debug APK" export/android/RidgeSniper-debug.apk
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RidgeSniper-debug-apk
+          path: export/android/RidgeSniper-debug.apk
+          retention-days: 30
+
+  android-play-store-aab:
+    name: Build Signed Play Store AAB
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    env:
+      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      ANDROID_KEYSTORE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check signing secrets
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_B64" ] || [ -z "$ANDROID_KEYSTORE_USER" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing Android signing secrets. Add ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_USER, and ANDROID_KEYSTORE_PASSWORD in GitHub Repo Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Build-Tools & Platform 35
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install Godot & Export Templates
+        run: |
+          mkdir -p .tools templates_tmp ~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_CHANNEL}
+          curl -sL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_CHANNEL}/Godot_v${GODOT_VERSION}-${GODOT_CHANNEL}_linux.x86_64.zip" -o godot.zip
+          unzip -q godot.zip -d .tools
+          mv .tools/Godot_v${GODOT_VERSION}-${GODOT_CHANNEL}_linux.x86_64 .tools/godot
+          chmod +x .tools/godot
+          curl -sL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_CHANNEL}/Godot_v${GODOT_VERSION}-${GODOT_CHANNEL}_export_templates.tpz" -o templates.tpz
+          unzip -q templates.tpz -d templates_tmp
+          mv templates_tmp/templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_CHANNEL}/
+          rm -rf godot.zip templates.tpz templates_tmp
+
+      - name: Decode upload keystore
+        run: |
+          echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.keystore"
+          echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$RUNNER_TEMP/upload.keystore" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$ANDROID_KEYSTORE_USER" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Install Godot Android Build Template & Export Signed AAB
+        run: |
+          mkdir -p export/android android/build
+          unzip -qo ~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_CHANNEL}/android_source.zip -d android/build
+          .tools/godot --headless --import --quit
+          .tools/godot --headless --export-release "Android Play Store AAB" export/android/RidgeSniper-release.aab
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.keystore"
+
+      - name: Upload Play Store AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RidgeSniper-playstore-aab
+          path: export/android/RidgeSniper-release.aab
+          retention-days: 30
